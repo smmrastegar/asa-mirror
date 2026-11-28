@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>آینهٔ ریکاوری</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2330; --muted:#677085; --line:#e3e6ec; --pri:#1f5fd1; --ok:#16794a; --bad:#b42318; --warn:#9a6700; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#12151b; --card:#1b1f27; --text:#e6e9ef; --muted:#9aa3b5; --line:#2b313d; --pri:#6b9cff; --ok:#4cc38a; --bad:#ff6b5e; --warn:#e0b341; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.7 Tahoma, "Vazirmatn", system-ui, sans-serif; }
+  main { max-width:1000px; margin:0 auto; padding:16px; }
+  header { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  header h1 { font-size:20px; margin:0; flex:1; }
+  .muted { color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; margin-bottom:14px; }
+  .card h2 { font-size:16px; margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:right; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:normal; font-size:13px; }
+  .ltr { direction:ltr; unicode-bidi:isolate; }
+  .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
+  /* RTL: actions sit on the left, primary leftmost */
+  .actions { display:flex; gap:8px; justify-content:flex-start; flex-direction:row-reverse; flex-wrap:wrap; margin-top:12px; }
+  button { font:inherit; padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; min-height:40px; }
+  button.pri { background:var(--pri); border-color:var(--pri); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  input[type=password], input[type=file] { font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); width:100%; max-width:420px; }
+  label.file { display:flex; gap:10px; align-items:flex-start; padding:8px; border:1px solid var(--line); border-radius:8px; margin-bottom:6px; cursor:pointer; }
+  label.file small { display:block; }
+  pre { direction:ltr; text-align:left; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px; max-height:340px; overflow:auto; white-space:pre-wrap; font-size:13px; margin:0; }
+  #login { max-width:420px; margin:12vh auto; }
+  .hidden { display:none !important; }
+  @media (max-width:640px) {
+    table, thead, tbody, tr, td { display:block; } thead { display:none; }
+    tr { border:1px solid var(--line); border-radius:8px; margin-bottom:10px; padding:4px 8px; }
+    td { border:none; padding:4px 0; } td::before { content:attr(data-h) ": "; color:var(--muted); font-size:13px; }
+    .actions button { flex:1 1 auto; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <section id="login" class="card hidden">
+    <h2>آینهٔ ریکاوری</h2>
+    <p class="muted">رمز صفحهٔ آینه (همان که هنگام نصب گذاشته شد).</p>
+    <form id="loginForm">
+      <input type="password" id="loginPass" autocomplete="current-password" aria-label="رمز صفحه" required>
+      <div class="actions"><button class="pri" type="submit">ورود</button></div>
+      <p id="loginErr" class="bad" role="alert"></p>
+    </form>
+  </section>
+
+  <div id="app" class="hidden">
+    <header>
+      <h1>آینهٔ ریکاوری</h1>
+      <span class="muted ltr" id="hostInfo"></span>
+      <button type="button" id="logout">خروج</button>
+    </header>
+
+    <section class="card">
+      <h2>پروژه‌های روی این آینه</h2>
+      <div id="sites"></div>
+    </section>
+
+    <section class="card">
+      <h2>بارگذاری بکاپ</h2>
+      <p class="muted">فایل <span class="ltr">.asamirror</span> روی فلش، پوشهٔ Downloads ویندوز یا اینجا (آپلود). نسخهٔ فعلی پروژه تا وقتی نسخهٔ تازه سالم بالا نیاید، کار می‌کند و دیتابیس فعلی آینه پیش از جایگزینی نگه داشته می‌شود.</p>
+      <div id="files"></div>
+      <p><input type="file" id="upload" accept=".asamirror" aria-label="آپلود فایل بکاپ"></p>
+      <p id="upMsg" class="muted"></p>
+      <p><input type="password" id="bpass" autocomplete="off" placeholder="رمز بکاپ" aria-label="رمز بکاپ"></p>
+      <div class="actions">
+        <button class="pri" type="button" id="loadBtn">بارگذاری و بالا آوردن</button>
+        <button type="button" id="rescan">جستجوی دوباره</button>
+      </div>
+    </section>
+
+    <section class="card" id="jobCard">
+      <h2>گزارش بارگذاری <span id="jobState" class="muted"></span></h2>
+      <pre id="jobLog">—</pre>
+    </section>
+
+    <section class="card">
+      <h2>دسترسی کاربران</h2>
+      <p class="muted">۱) گواهی آینه را روی رایانه‌های کاربران نصب کنید (Trusted Root): <a href="/ca.crt">دانلود گواهی</a>.
+      ۲) در DNS شبکه یا فایل hosts، دامنهٔ پروژه را به IP این آینه ببرید:</p>
+      <pre id="hosts">—</pre>
+    </section>
+  </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const api = async (path, opts = {}) => {
+  const r = await fetch(path, { ...opts, headers: { "X-Asam": "1", ...(opts.headers || {}) } });
+  if (r.status === 401) { show(false); throw new Error("login"); }
+  if (!r.ok) throw new Error((await r.text()).trim());
+  return r.json();
+};
+const fa = (n) => Number(n || 0).toLocaleString("fa-IR");
+const mb = (b) => (b / 1048576).toLocaleString("fa-IR", { maximumFractionDigits: 0 }) + " MB";
+const when = (t) => (t && !String(t).startsWith("0001") ? new Date(t).toLocaleString("fa-IR") : "—");
+
+function show(loggedIn) { $("login").classList.toggle("hidden", loggedIn); $("app").classList.toggle("hidden", !loggedIn); }
+
+$("loginForm").onsubmit = async (e) => {
+  e.preventDefault(); $("loginErr").textContent = "";
+  try { await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("loginPass").value }) }); $("loginPass").value = ""; show(true); refresh(); files(); }
+  catch { $("loginErr").textContent = "رمز اشتباه است"; }
+};
+$("logout").onclick = async () => { await api("/api/logout", { method: "POST" }).catch(() => {}); show(false); };
+
+async function refresh() {
+  let s; try { s = await api("/api/status"); } catch { return; }
+  show(true);
+  $("hostInfo").textContent = s.host + " · " + (s.ips || []).join(" ") + " · " + s.version;
+  const ip = (s.ips || [])[0] || location.hostname;
+  if (!s.sites?.length) { $("sites").innerHTML = '<p class="muted">هنوز هیچ بکاپی بارگذاری نشده است.</p>'; $("hosts").textContent = "—"; return; }
+  $("sites").innerHTML = `<table><thead><tr><th>پروژه</th><th>بکاپ شب</th><th>بارگذاری</th><th>وضعیت</th><th>داده</th><th>آدرس</th></tr></thead><tbody>${s.sites.map((x) => `
+    <tr><td data-h="پروژه"><b class="ltr">${esc(x.site)}</b><br><span class="muted ltr">${esc(x.commit)}</span></td>
+    <td data-h="بکاپ شب"><span class="ltr">${esc(x.day)}</span></td>
+    <td data-h="بارگذاری">${when(x.loadedAt)}</td>
+    <td data-h="وضعیت">${x.healthy ? '<span class="ok">سالم</span>' : x.running ? '<span class="warn">پاسخ ' + fa(x.code) + "</span>" : '<span class="bad">متوقف</span>'}</td>
+    <td data-h="داده">${fa(x.counts?.length)} جدول، ${fa(x.rows)} ردیف${x.dataFiles ? "، " + fa(x.dataFiles) + " فایل" : ""}</td>
+    <td data-h="آدرس">${(x.domains || []).map((d) => `<a class="ltr" href="https://${esc(d)}/">https://${esc(d)}</a>`).join("<br>")}${s.ports[x.site] ? `<br><a class="ltr" href="http://${esc(ip)}:${s.ports[x.site]}/">http://${esc(ip)}:${s.ports[x.site]}</a>` : ""}</td></tr>`).join("")}</tbody></table>`;
+  $("hosts").textContent = s.sites.flatMap((x) => (x.domains || []).map((d) => `${ip}  ${d}`)).join("\n") || "—";
+}
+
+let selected = "";
+async function files() {
+  let list; try { list = await api("/api/files"); } catch { return; }
+  if (!list.length) { $("files").innerHTML = '<p class="muted">فایلی پیدا نشد. فلش را وصل کنید یا فایل را آپلود کنید.</p>'; return; }
+  if (!list.some((f) => f.path === selected)) selected = list[0].path;
+  $("files").innerHTML = list.map((f) => `<label class="file"><input type="radio" name="bf" value="${esc(f.path)}" ${f.path === selected ? "checked" : ""}>
+    <span><b class="ltr">${esc(f.site)}</b> — بکاپ شب <span class="ltr">${esc(f.day)}</span> — ${mb(f.size)}<small class="muted ltr">${esc(f.path)}</small></span></label>`).join("");
+  document.querySelectorAll('input[name=bf]').forEach((r) => (r.onchange = () => (selected = r.value)));
+}
+$("rescan").onclick = files;
+
+$("upload").onchange = () => {
+  const f = $("upload").files[0]; if (!f) return;
+  const x = new XMLHttpRequest();
+  x.open("POST", "/api/upload?name=" + encodeURIComponent(f.name)); x.setRequestHeader("X-Asam", "1");
+  x.upload.onprogress = (e) => { $("upMsg").textContent = "آپلود: " + Math.round((e.loaded / e.total) * 100).toLocaleString("fa-IR") + "٪"; };
+  x.onload = () => { if (x.status === 200) { selected = JSON.parse(x.responseText).path; $("upMsg").textContent = "آپلود شد."; files(); } else $("upMsg").textContent = "آپلود نشد: " + x.responseText; };
+  x.onerror = () => ($("upMsg").textContent = "آپلود نشد.");
+  x.send(f);
+};
+
+$("loadBtn").onclick = async () => {
+  if (!selected) return alert("اول فایل بکاپ را انتخاب کنید.");
+  if (!$("bpass").value) return alert("رمز بکاپ را وارد کنید.");
+  $("loadBtn").disabled = true;
+  try { await api("/api/load", { method: "POST", body: JSON.stringify({ path: selected, password: $("bpass").value }) }); $("bpass").value = ""; poll(); }
+  catch (err) { $("jobLog").textContent = err.message; $("loadBtn").disabled = false; }
+};
+
+async function poll() {
+  let j; try { j = await api("/api/job"); } catch { return; }
+  $("jobLog").textContent = (j.log || []).join("\n") + (j.err ? "\n\nERROR: " + j.err : "") || "—";
+  $("jobLog").scrollTop = $("jobLog").scrollHeight;
+  $("jobState").textContent = j.running ? "(در حال اجرا…)" : j.done ? (j.err ? "(ناموفق)" : "(تمام شد)") : "";
+  $("jobState").className = j.done && j.err ? "bad" : j.done ? "ok" : "muted";
+  $("loadBtn").disabled = j.running;
+  if (j.running) setTimeout(poll, 1000); else refresh();
+}
+
+refresh(); files(); poll(); setInterval(refresh, 5000);
+</script>
+</body>
+</html>

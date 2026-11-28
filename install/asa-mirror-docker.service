@@ -1,0 +1,19 @@
+[Unit]
+Description=asa-mirror Docker (own socket and data dir, separate from any other Docker here)
+After=local-fs.target
+
+[Service]
+Environment=PATH=/opt/asa-mirror/docker:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStartPre=/bin/mkdir -p /run/asa-mirror
+# no iptables changes, no default bridge, no forwarding: the projects run on an
+# --internal network and the mirror's own proxy is the only way in
+ExecStart=/opt/asa-mirror/docker/dockerd --host unix:///run/asa-mirror/docker.sock --data-root /var/lib/asa-mirror/docker --exec-root /run/asa-mirror/exec --pidfile /run/asa-mirror/docker.pid --iptables=false --ip6tables=false --ip-forward=false --bridge=none --log-driver local --log-opt max-size=20m
+Restart=always
+RestartSec=3
+Delegate=yes
+KillMode=process
+LimitNOFILE=1048576
+TasksMax=infinity
+
+[Install]
+WantedBy=multi-user.target
