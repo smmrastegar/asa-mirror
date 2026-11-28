@@ -78,3 +78,25 @@ func TestValidSite(t *testing.T) {
 		}
 	}
 }
+
+func TestDescribeKavenegar(t *testing.T) {
+	to, text, _ := describe("api.kavenegar.com", "/v1/KEY/verify/lookup.json", map[string]string{"receptor": "09120000000", "token": "4821", "template": "login"})
+	if to != "09120000000" || text != "4821  (template login)" {
+		t.Fatalf("got %q %q", to, text)
+	}
+	r := fakeReply("api.kavenegar.com", "/v1/KEY/verify/lookup.json", map[string]string{"receptor": "0912"}).(map[string]any)
+	if r["return"].(map[string]any)["status"] != 200 {
+		t.Fatal("kavenegar reply must say status 200")
+	}
+}
+
+func TestDescribeTelegramReply(t *testing.T) {
+	to, text, links := describe("api.telegram.org", "", map[string]string{"chat_id": "42", "text": "login",
+		"reply_markup": `{"inline_keyboard":[[{"text":"open","url":"https://example.com/api/auth/link?t=abc"}]]}`})
+	if to != "42" || text != "login" || len(links) != 1 || links[0] != "https://example.com/api/auth/link?t=abc" {
+		t.Fatalf("got %q %q %v", to, text, links)
+	}
+	if e := botEntities("/start login"); len(e) != 1 || e[0].(map[string]any)["length"] != 6 {
+		t.Fatalf("entities %v", e)
+	}
+}

@@ -36,12 +36,51 @@ Windows (WSL2) bundle: coming next.
 
 Command line: `sudo asa-mirror load <file>.asamirror`, `asa-mirror status`, `asa-mirror inspect <file>`.
 
+## Any project, not only one kind
+
+- **Factory sites** (one container + Postgres): the built image, last night's checked `pg_dump`,
+  settings and uploaded files.
+- **Systems** (docker compose stacks or plain containers): captured from the running containers
+  themselves (same images, environment, command, user and folders), described by a `mirror.json`
+  next to the project's key on the server:
+
+```json
+{
+  "kind": "system",
+  "containers": ["shop-backend-1", "shop-frontend-1"],
+  "entry": { "container": "shop-frontend-1", "port": 80, "health": "/" },
+  "domains": ["shop.example.com"],
+  "routes": [{ "domain": "api.shop.example.com", "container": "shop-backend-1", "port": 3000 }],
+  "empty": ["/var/log/nginx"],
+  "pause": ["shop-backend-1"],
+  "telegram": { "webhookPath": "/api/telegram/webhook", "secretEnv": "TELEGRAM_WEBHOOK_SECRET" }
+}
+```
+
+`pause` freezes a container for the instant its folders are copied (SQLite and other file
+databases stay consistent); `empty` folders start empty (logs, caches); `routes` send other
+domains to other containers; `telegram` enables Telegram login on the mirror (below).
+
+## Logging in on the mirror (outbox)
+
+The mirror is for people to see their own data, not a service. Logins that need SMS or Telegram
+still work:
+
+- The mirror's DNS answers every outside name with the mirror itself and the projects trust the
+  mirror's certificate, so an SMS gateway or Telegram call reaches the mirror instead of the
+  internet. The mirror answers like the real service (Kavenegar, Telegram; others get a generic
+  success) and shows the message on the page under **Outbox**: number and code.
+- Bots that log people in through Telegram: on the page, the user's Telegram id and `/start login`
+  go to the bot the way Telegram would deliver them; the bot's reply (code or one-time link)
+  appears in the Outbox.
+- A project calling its own domain (or another loaded project's) reaches that project, not the outbox.
+
 ## Safety
 
 - The backup's private key is sealed with its password (age, scrypt); the server that makes
   backups only holds the public key. A lost password cannot be recovered.
-- Projects run on an internal Docker network with no route out: even if the mirror is ever
-  plugged into a network, they cannot send SMS, payments or messages.
+- Projects run on internal Docker networks with no route out: even if the mirror is ever
+  plugged into a network, they cannot send SMS, payments or messages; those land in the Outbox.
 - Loading a newer backup keeps the current copy running until the new one answers, saves the
   database the mirror had (`before-*.dump`, what users entered on the mirror), and puts the
   previous copy back if the new one does not come up.

@@ -189,7 +189,7 @@ func (r *routes) refresh() {
 		if !st.Running {
 			continue
 		}
-		ip := containerIP(container(st.Site))
+		ip := containerIP(entryContainer(&st.Manifest))
 		if ip == "" {
 			continue
 		}
@@ -198,6 +198,11 @@ func (r *routes) refresh() {
 		h[st.Site+".mirror"] = t
 		for _, d := range st.Domains {
 			h[strings.ToLower(d)] = t
+		}
+		for _, r := range st.Routes {
+			if rip := containerIP(sysContainer(st.Site, r.Container)); rip != "" {
+				h[strings.ToLower(r.Domain)] = net.JoinHostPort(rip, strconv.Itoa(r.Port))
+			}
 		}
 		ensureSitePort(st.Site)
 	}
@@ -492,6 +497,25 @@ func uiHandler(ca *certs) http.Handler {
 		cfgMu.Unlock()
 		writeJSON(w, map[string]any{"host": host, "ips": ips, "sites": sitesStatus(true), "ports": ports, "version": version})
 	}))
+	mux.HandleFunc("GET /api/outbox", auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, recentOut(100)) }))
+	mux.HandleFunc("POST /api/telegram", auth(func(w http.ResponseWriter, r *http.Request) {
+		var in struct {
+			Unit string
+			From int64
+			Text string
+		}
+		json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
+		if !validSite(in.Unit) || in.From <= 0 || in.Text == "" {
+			http.Error(w, "project, Telegram id and text are needed", http.StatusBadRequest)
+			return
+		}
+		msg, err := telegramInject(in.Unit, in.From, in.Text)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		writeJSON(w, msg)
+	}))
 	mux.HandleFunc("GET /api/files", auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, findBackups()) }))
 	mux.HandleFunc("POST /api/upload", auth(func(w http.ResponseWriter, r *http.Request) {
 		name := filepath.Base(r.URL.Query().Get("name"))
@@ -574,16 +598,40 @@ func cmdServe(args []string) error {
 	if _, err := os.Stat(filepath.Join(stateDir, "ui.pass")); err != nil {
 		log.Print("no page password yet: run  asa-mirror set-password")
 	}
+	loadOutbox()
+	tlsCfg := &tls.Config{GetCertificate: ca.get, MinVersion: tls.VersionTLS12}
+	outside := captureHandler()
+	byDomain := proxyTo(func(r *http.Request) string { return rt.host(r.Host) }, "https")
+	// from a project: its own (or another loaded project's) domain goes to that project,
+	// everything else is "the outside world" and lands in the outbox
+	capture := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if rt.host(r.Host) != "" {
+			byDomain.ServeHTTP(w, r)
+			return
+		}
+		outside.ServeHTTP(w, r)
+	})
+	// on 80/443 the page's own listeners tell the projects (172.30.x.x) from users;
+	// on other ports the capture needs listeners of its own on each mirror network
+	startCapture := func(gw string) error {
+		if cfg.HTTPS == 443 && cfg.HTTP == 80 {
+			return nil
+		}
+		go (&http.Server{Addr: gw + ":443", Handler: capture, TLSConfig: tlsCfg, ReadHeaderTimeout: 20 * time.Second}).ListenAndServeTLS("", "")
+		go (&http.Server{Addr: gw + ":80", Handler: capture, ReadHeaderTimeout: 20 * time.Second}).ListenAndServe()
+		return nil
+	}
 	go func() {
 		if err := ensureInfra(func(f string, a ...any) { log.Printf(f, a...) }); err != nil {
 			log.Printf("infra: %v", err)
 		}
 		for {
 			rt.refresh()
+			refreshIPNames()
+			ensureCapture(startCapture)
 			time.Sleep(5 * time.Second)
 		}
 	}()
-	tlsCfg := &tls.Config{GetCertificate: ca.get, MinVersion: tls.VersionTLS12}
 	listen := func(port int, h http.Handler, withTLS bool) {
 		srv := &http.Server{Addr: fmt.Sprintf(":%d", port), Handler: h, ReadHeaderTimeout: 20 * time.Second}
 		var err error
@@ -595,9 +643,18 @@ func cmdServe(args []string) error {
 		}
 		log.Printf("port %d: %v", port, err)
 	}
-	byDomain := proxyTo(func(r *http.Request) string { return rt.host(r.Host) }, "https")
-	go listen(cfg.HTTPS, byDomain, true)
+	go listen(cfg.HTTPS, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fromInside(r) {
+			capture.ServeHTTP(w, r)
+			return
+		}
+		byDomain.ServeHTTP(w, r)
+	}), true)
 	go listen(cfg.HTTP, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if fromInside(r) {
+			capture.ServeHTTP(w, r)
+			return
+		}
 		if rt.host(r.Host) != "" {
 			http.Redirect(w, r, "https://"+hostOnly(r.Host)+r.URL.RequestURI(), http.StatusMovedPermanently)
 			return

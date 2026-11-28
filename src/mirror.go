@@ -114,7 +114,7 @@ func ensureInfra(logf logFn) error {
 		logf("starting the mirror's Postgres")
 		if err := dkIn(nil, nil, []string{"POSTGRES_PASSWORD=" + pw}, "run", "-d", "--name", "asam-pg", "--network", netName,
 			"--restart", "unless-stopped", "--shm-size", "256m", "-e", "POSTGRES_PASSWORD",
-			"-v", filepath.Join(stateDir, "pg") + ":/var/lib/postgresql/data", pgImage); err != nil {
+			"-v", filepath.Join(stateDir, "pg")+":/var/lib/postgresql/data", pgImage); err != nil {
 			return err
 		}
 	case state != "true":
@@ -133,8 +133,8 @@ func ensureInfra(logf logFn) error {
 	return errors.New("Postgres did not come up in 60 s")
 }
 
-func siteDir(site string) string  { return filepath.Join(stateDir, "sites", site) }
-func dbName(site string) string   { return "site_" + strings.ReplaceAll(site, "-", "_") }
+func siteDir(site string) string   { return filepath.Join(stateDir, "sites", site) }
+func dbName(site string) string    { return "site_" + strings.ReplaceAll(site, "-", "_") }
 func container(site string) string { return "asam-site-" + site }
 
 // loadBackup is the whole recovery: decrypt, load, restore, start, check.
@@ -175,11 +175,23 @@ func loadBackup(file, pass string, logf logFn) error {
 		os.RemoveAll(stage)
 		return err
 	}
+	mj, _ := json.MarshalIndent(m, "", "  ")
+	os.WriteFile(filepath.Join(stage, "manifest.json"), mj, 0o600)
+	if _, err := loadCA(); err != nil { // projects trust it for the outbox
+		return err
+	}
+	if m.Kind == "system" {
+		if err := finishSystem(m, sd, stage, logf); err != nil {
+			return err
+		}
+		lj, _ := json.Marshal(map[string]any{"file": filepath.Base(file), "loadedAt": time.Now()})
+		os.WriteFile(filepath.Join(sd, "loaded.json"), lj, 0o600)
+		logf("ready: %s from the backup of %s", m.Site, m.Day)
+		return nil
+	}
 	if _, err := dk("image", "inspect", m.Image); err != nil {
 		return fmt.Errorf("image %s missing after load", m.Image)
 	}
-	mj, _ := json.MarshalIndent(m, "", "  ")
-	os.WriteFile(filepath.Join(stage, "manifest.json"), mj, 0o600)
 
 	db := dbName(m.Site)
 	pw, err := secret(filepath.Join(sd, "db.pass"))
@@ -461,6 +473,7 @@ func startSite(m *Manifest, logf logFn) error {
 	for _, k := range multi {
 		args = append(args, "-e", k)
 	}
+	args = append(args, capFlags(strings.TrimSuffix(subnet, "0/24")+"1")...)
 	if m.Framework == "python" {
 		hosts := strings.Join(append(append([]string{}, m.Domains...), "127.0.0.1", "localhost", m.Site), ",")
 		var origins []string
@@ -513,7 +526,7 @@ func healthHost(m *Manifest) string {
 }
 
 func probe(m *Manifest, timeout time.Duration) (int, error) {
-	ip := containerIP(container(m.Site))
+	ip := containerIP(entryContainer(m))
 	if ip == "" {
 		return 0, errors.New("no address")
 	}
@@ -541,7 +554,7 @@ func portOf(m *Manifest) int {
 }
 
 func waitHealthy(m *Manifest, limit time.Duration) error {
-	name := container(m.Site)
+	name := entryContainer(m)
 	deadline := time.Now().Add(limit)
 	for {
 		if st, _ := dk("inspect", "-f", "{{.State.Running}}", name); st != "true" {
@@ -606,7 +619,7 @@ func sitesStatus(withHealth bool) []siteStatus {
 				s.Rows += c.Rows
 			}
 		}
-		st, _ := dk("inspect", "-f", "{{.State.Running}}", container(m.Site))
+		st, _ := dk("inspect", "-f", "{{.State.Running}}", entryContainer(m))
 		s.Running = st == "true"
 		if withHealth && s.Running {
 			s.Code, _ = probe(m, 3*time.Second)

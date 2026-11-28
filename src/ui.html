@@ -19,13 +19,14 @@
   th, td { text-align:right; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
   th { color:var(--muted); font-weight:normal; font-size:13px; }
   .ltr { direction:ltr; unicode-bidi:isolate; }
+  td, td a { overflow-wrap:anywhere; }
   .ok { color:var(--ok); } .bad { color:var(--bad); } .warn { color:var(--warn); }
   /* RTL: actions sit on the left, primary leftmost */
   .actions { display:flex; gap:8px; justify-content:flex-start; flex-direction:row-reverse; flex-wrap:wrap; margin-top:12px; }
   button { font:inherit; padding:8px 16px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--text); cursor:pointer; min-height:40px; }
   button.pri { background:var(--pri); border-color:var(--pri); color:#fff; }
   button:disabled { opacity:.5; cursor:default; }
-  input[type=password], input[type=file] { font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); width:100%; max-width:420px; }
+  input[type=password], input[type=file], input[type=text], select { font:inherit; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--bg); color:var(--text); width:100%; max-width:420px; }
   label.file { display:flex; gap:10px; align-items:flex-start; padding:8px; border:1px solid var(--line); border-radius:8px; margin-bottom:6px; cursor:pointer; }
   label.file small { display:block; }
   pre { direction:ltr; text-align:left; background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:10px; max-height:340px; overflow:auto; white-space:pre-wrap; font-size:13px; margin:0; }
@@ -82,6 +83,22 @@
     </section>
 
     <section class="card">
+      <h2>صندوق پیام</h2>
+      <p class="muted">پیامک‌ها و پیام‌های تلگرامی که پروژه‌ها می‌خواستند بفرستند (مثلاً کد ورود) اینجا می‌مانند و از آینه بیرون نمی‌روند.</p>
+      <div id="outbox"></div>
+    </section>
+
+    <section class="card hidden" id="tgCard">
+      <h2>ورود با تلگرام</h2>
+      <p class="muted">برای پروژه‌هایی که ورودشان با بات تلگرام است: پیام کاربر به بات از اینجا می‌رسد و جواب بات (کد یا لینک ورود) در صندوق پیام می‌آید.</p>
+      <p><select id="tgUnit" aria-label="پروژه"></select></p>
+      <p><input type="text" id="tgFrom" inputmode="numeric" placeholder="شناسهٔ عددی تلگرام کاربر" aria-label="شناسهٔ تلگرام"></p>
+      <p><input type="text" id="tgText" value="/start login" aria-label="پیام به بات" class="ltr"></p>
+      <div class="actions"><button class="pri" type="button" id="tgSend">فرستادن به بات</button></div>
+      <p id="tgMsg" class="muted"></p>
+    </section>
+
+    <section class="card">
       <h2>دسترسی کاربران</h2>
       <p class="muted">۱) گواهی آینه را روی رایانه‌های کاربران نصب کنید (Trusted Root): <a href="/ca.crt">دانلود گواهی</a>.
       ۲) در DNS شبکه یا فایل hosts، دامنهٔ پروژه را به IP این آینه ببرید:</p>
@@ -124,8 +141,31 @@ async function refresh() {
     <td data-h="وضعیت">${x.healthy ? '<span class="ok">سالم</span>' : x.running ? '<span class="warn">پاسخ ' + fa(x.code) + "</span>" : '<span class="bad">متوقف</span>'}</td>
     <td data-h="داده">${fa(x.counts?.length)} جدول، ${fa(x.rows)} ردیف${x.dataFiles ? "، " + fa(x.dataFiles) + " فایل" : ""}</td>
     <td data-h="آدرس">${(x.domains || []).map((d) => `<a class="ltr" href="https://${esc(d)}/">https://${esc(d)}</a>`).join("<br>")}${s.ports[x.site] ? `<br><a class="ltr" href="http://${esc(ip)}:${s.ports[x.site]}/">http://${esc(ip)}:${s.ports[x.site]}</a>` : ""}</td></tr>`).join("")}</tbody></table>`;
-  $("hosts").textContent = s.sites.flatMap((x) => (x.domains || []).map((d) => `${ip}  ${d}`)).join("\n") || "—";
+  $("hosts").textContent = s.sites.flatMap((x) => [...(x.domains || []), ...(x.routes || []).map((r) => r.domain)].map((d) => `${ip}  ${d}`)).join("\n") || "—";
+  const tg = s.sites.filter((x) => x.telegram);
+  $("tgCard").classList.toggle("hidden", !tg.length);
+  const keep = $("tgUnit").value;
+  $("tgUnit").innerHTML = tg.map((x) => `<option value="${esc(x.site)}">${esc(x.site)}</option>`).join("");
+  if (keep) $("tgUnit").value = keep;
+  outbox();
 }
+
+async function outbox() {
+  let list; try { list = await api("/api/outbox"); } catch { return; }
+  $("outbox").innerHTML = !list.length ? '<p class="muted">هنوز پیامی نیست.</p>' :
+    `<table><thead><tr><th>زمان</th><th>پروژه</th><th>به</th><th>متن / کد</th><th>سرویس</th></tr></thead><tbody>${list.map((m) => `
+    <tr><td data-h="زمان">${when(m.t)}</td><td data-h="پروژه"><span class="ltr">${esc(m.from)}</span></td><td data-h="به"><span class="ltr">${esc(m.to)}</span></td>
+    <td data-h="متن / کد"><b>${esc(String(m.text ?? "").replace(/<\/?[a-z][^>]*>/gi, ""))}</b>${(m.links || []).map((l) => `<br><a class="ltr" href="${esc(l)}" target="_blank" rel="noopener">${esc(l)}</a>`).join("")}</td>
+    <td data-h="سرویس"><span class="ltr muted">${esc(m.via)}</span></td></tr>`).join("")}</tbody></table>`;
+}
+$("tgSend").onclick = async () => {
+  $("tgMsg").textContent = "";
+  try {
+    const r = await api("/api/telegram", { method: "POST", body: JSON.stringify({ unit: $("tgUnit").value, from: Number($("tgFrom").value), text: $("tgText").value }) });
+    $("tgMsg").textContent = r.text ? "جواب بات در صندوق پیام آمد." : "پیام رسید؛ اگر بات جوابی فرستاده باشد در صندوق پیام است.";
+    outbox();
+  } catch (err) { $("tgMsg").textContent = "نرسید: " + err.message; }
+};
 
 let selected = "";
 async function files() {

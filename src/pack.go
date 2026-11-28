@@ -1,8 +1,9 @@
 package main
 
-// pack runs on the factory server after the nightly backup (site-backup.sh):
-// the built image, last night's checked dump, the config and the uploaded files
-// of one project go into one encrypted .asamirror file.
+// pack runs on the server after the nightly backup (site-backup.sh). A factory
+// site: its built image, last night's checked dump, config and uploaded files.
+// A system (mirror.json kind "system"): its containers as they run. Either way one
+// encrypted .asamirror file.
 
 import (
 	"archive/tar"
@@ -26,6 +27,12 @@ import (
 	"github.com/klauspost/compress/zstd"
 )
 
+// item is one part of the payload: a file, or a whole folder (Tree) kept with owners and modes.
+type item struct {
+	Name, Src string
+	Tree      bool
+}
+
 func cmdPack(args []string) error {
 	fl := flag.NewFlagSet("pack", flag.ExitOnError)
 	site := fl.String("site", "", "project name")
@@ -37,9 +44,7 @@ func cmdPack(args []string) error {
 	if !validSite(*site) {
 		return errors.New("usage: asa-mirror pack -site <site>")
 	}
-	D := filepath.Join(*sites, *site)
 	K := filepath.Join(*mirror, *site)
-
 	recText, err := os.ReadFile(filepath.Join(K, "recipient.txt"))
 	if err != nil {
 		return fmt.Errorf("no mirror key for %s (run keygen first): %w", *site, err)
@@ -52,27 +57,63 @@ func cmdPack(args []string) error {
 	if err != nil {
 		return err
 	}
-	latest, err := filepath.EvalSymlinks(filepath.Join(*backups, "latest"))
+	recipe, err := readRecipe(K)
 	if err != nil {
-		return fmt.Errorf("no nightly backup: %w", err)
+		return fmt.Errorf("mirror.json: %w", err)
 	}
-	day := filepath.Base(latest)
-	dump := filepath.Join(latest, *site+".dump")
+	base := Manifest{Format: 1, Site: *site, Created: time.Now().UTC(), Recipient: rec.String(), Telegram: recipe.Telegram}
+
+	var items []item
+	var m *Manifest
+	if recipe.Kind == "system" {
+		base.Day = time.Now().Format("2006-01-02")
+		mm, cleanup, err := packSystem(*site, K, recipe, base, &items)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		m = mm
+	} else {
+		mm, cleanup, err := packSite(*site, filepath.Join(*sites, *site), K, *backups, base, &items)
+		if err != nil {
+			return err
+		}
+		defer cleanup()
+		m = mm
+	}
+	for _, it := range items {
+		if it.Tree {
+			n, b := countTree(it.Src)
+			m.DataFiles += n
+			m.DataBytes += b
+		}
+	}
+	return writeArchive(K, m, keyAge, rec, items, *keep)
+}
+
+func packSite(site, D, K, backups string, base Manifest, items *[]item) (*Manifest, func(), error) {
+	m := base
+	noop := func() {}
+	latest, err := filepath.EvalSymlinks(filepath.Join(backups, "latest"))
+	if err != nil {
+		return nil, noop, fmt.Errorf("no nightly backup: %w", err)
+	}
+	m.Day = filepath.Base(latest)
+	dump := filepath.Join(latest, site+".dump")
 	ds, err := os.Stat(dump)
 	if err != nil {
-		return fmt.Errorf("no database dump for %s in %s", *site, day)
+		return nil, noop, fmt.Errorf("no database dump for %s in %s", site, m.Day)
 	}
+	m.DumpBytes = ds.Size()
 	confText, err := os.ReadFile(filepath.Join(D, "site.conf"))
 	if err != nil {
-		return err
+		return nil, noop, err
 	}
 	conf := parseConf(string(confText))
 	if _, err := os.Stat(filepath.Join(D, "app.env")); err != nil {
-		return err
+		return nil, noop, err
 	}
-
-	m := Manifest{Format: 1, Site: *site, Day: day, Created: time.Now().UTC(), Recipient: rec.String(),
-		HealthPath: conf["HEALTH_PATH"], HealthHost: conf["HEALTH_HOST"], DumpBytes: ds.Size()}
+	m.HealthPath, m.HealthHost = conf["HEALTH_PATH"], conf["HEALTH_HOST"]
 	m.Port, _ = strconv.Atoi(conf["PORT"])
 	m.Storage = strings.Fields(conf["STORAGE"])
 	if b, err := os.ReadFile(filepath.Join(D, "current")); err == nil {
@@ -85,51 +126,59 @@ func cmdPack(args []string) error {
 		json.Unmarshal(b, &meta)
 		m.Domains = meta.Domains
 	}
-
 	// the running image, saved under a name of its own: the mirror's Docker may use
 	// the containerd image store, where image IDs differ, but a name survives
-	imageID, err := run("docker", "inspect", "-f", "{{.Image}}", "site-"+*site)
+	imageID, err := run("docker", "inspect", "-f", "{{.Image}}", "site-"+site)
 	if err != nil {
-		return fmt.Errorf("site-%s has no container: %w", *site, err)
+		return nil, noop, fmt.Errorf("site-%s has no container: %w", site, err)
 	}
 	m.Framework, _ = run("docker", "inspect", "-f", `{{index .Config.Labels "sites.framework"}}`, imageID)
-	m.Image = "asamirror/" + *site + ":" + day
+	m.Image = "asamirror/" + site + ":" + m.Day
 	if _, err := run("docker", "tag", imageID, m.Image); err != nil {
-		return err
+		return nil, noop, err
 	}
-	defer run("docker", "rmi", m.Image) // drops only this extra name
 	tmpImage := filepath.Join(K, ".image.tar")
-	defer os.Remove(tmpImage)
+	cleanup := func() { run("docker", "rmi", m.Image); os.Remove(tmpImage) } // rmi drops only this extra name
 	if _, err := run("docker", "save", "-o", tmpImage, m.Image); err != nil {
-		return err
+		cleanup()
+		return nil, noop, err
 	}
 	is, _ := os.Stat(tmpImage)
 	m.ImageBytes = is.Size()
-
 	if m.Tables, err = dumpTables(dump); err != nil {
-		return err
+		cleanup()
+		return nil, noop, err
 	}
-
-	dataDir := filepath.Join(*backups, "data", *site, day)
-	var dataEntries []string // dirs and regular files, parents first (WalkDir order)
-	if _, err := os.Stat(dataDir); err == nil {
-		filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || !(d.IsDir() || d.Type().IsRegular()) {
-				return nil // symlinks, sockets: not copied
-			}
-			dataEntries = append(dataEntries, p)
-			if !d.IsDir() {
-				if fi, e := d.Info(); e == nil {
-					m.DataFiles++
-					m.DataBytes += fi.Size()
-				}
-			}
-			return nil
-		})
+	// image first: the mirror streams it straight into docker load
+	*items = append(*items, item{"image.tar", tmpImage, false}, item{"db.dump", dump, false},
+		item{"config/site.conf", filepath.Join(D, "site.conf"), false}, item{"config/app.env", filepath.Join(D, "app.env"), false})
+	if _, err := os.Stat(filepath.Join(D, "site-meta.json")); err == nil {
+		*items = append(*items, item{"config/site-meta.json", filepath.Join(D, "site-meta.json"), false})
 	}
+	if dataDir := filepath.Join(backups, "data", site, m.Day); isDir(dataDir) {
+		*items = append(*items, item{"data", dataDir, true})
+	}
+	return &m, cleanup, nil
+}
 
+func isDir(p string) bool { fi, err := os.Stat(p); return err == nil && fi.IsDir() }
+
+func countTree(root string) (n int, b int64) {
+	filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.Type().IsRegular() {
+			if fi, e := d.Info(); e == nil {
+				n++
+				b += fi.Size()
+			}
+		}
+		return nil
+	})
+	return
+}
+
+func writeArchive(K string, m *Manifest, keyAge []byte, rec age.Recipient, items []item, keep int) error {
 	mj, _ := json.MarshalIndent(m, "", "  ")
-	out := filepath.Join(K, fmt.Sprintf("%s-%s.asamirror", *site, day))
+	out := filepath.Join(K, fmt.Sprintf("%s-%s.asamirror", m.Site, m.Day))
 	f, err := os.OpenFile(out+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -148,32 +197,14 @@ func cmdPack(args []string) error {
 		return err
 	}
 	tw := tar.NewWriter(zw)
-	add := func(name, src string) error {
-		s, err := os.Open(src)
+	for _, it := range items {
+		if it.Tree {
+			err = addTree(tw, it.Src, it.Name)
+		} else {
+			err = addEntry(tw, it.Src, it.Name)
+		}
 		if err != nil {
-			return err
-		}
-		defer s.Close()
-		fi, _ := s.Stat()
-		if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: fi.Size(), ModTime: fi.ModTime(), Typeflag: tar.TypeReg}); err != nil {
-			return err
-		}
-		_, err = io.Copy(tw, s)
-		return err
-	}
-	// image first: the mirror streams it straight into docker load
-	steps := [][2]string{{"image.tar", tmpImage}, {"db.dump", dump}, {"config/site.conf", filepath.Join(D, "site.conf")}, {"config/app.env", filepath.Join(D, "app.env")}}
-	if _, err := os.Stat(filepath.Join(D, "site-meta.json")); err == nil {
-		steps = append(steps, [2]string{"config/site-meta.json", filepath.Join(D, "site-meta.json")})
-	}
-	for _, s := range steps {
-		if err := add(s[0], s[1]); err != nil {
-			return fmt.Errorf("%s: %w", s[0], err)
-		}
-	}
-	for _, p := range dataEntries {
-		if err := addData(tw, dataDir, p); err != nil {
-			return fmt.Errorf("data %s: %w", p, err)
+			return fmt.Errorf("%s: %w", it.Name, err)
 		}
 	}
 	for _, c := range []io.Closer{tw, zw, aw} {
@@ -192,19 +223,35 @@ func cmdPack(args []string) error {
 		return err
 	}
 	fi, _ := os.Stat(out)
-
-	old, _ := filepath.Glob(filepath.Join(K, *site+"-*.asamirror"))
+	old, _ := filepath.Glob(filepath.Join(K, m.Site+"-*.asamirror"))
 	sort.Strings(old) // names end in YYYY-MM-DD
-	for i := 0; i < len(old)-*keep; i++ {
+	for i := 0; i < len(old)-keep; i++ {
 		os.Remove(old[i])
 	}
-	fmt.Printf("%s: %s (%d MB; image %d MB, dump %d MB, %d tables, %d files)\n", *site, filepath.Base(out),
+	fmt.Printf("%s: %s (%d MB; images %d MB, dump %d MB, %d tables, %d files)\n", m.Site, filepath.Base(out),
 		fi.Size()>>20, m.ImageBytes>>20, m.DumpBytes>>20, m.Tables, m.DataFiles)
 	return nil
 }
 
-// addData writes one data entry with its own mode, owner and time.
-func addData(tw *tar.Writer, root, p string) error {
+// addTree writes a folder (dirs + regular files) with its own modes, owners and times.
+func addTree(tw *tar.Writer, root, prefix string) error {
+	return filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !(d.IsDir() || d.Type().IsRegular()) {
+			return nil // symlinks, sockets: not copied
+		}
+		rel, _ := filepath.Rel(root, p)
+		name := prefix
+		if rel != "." {
+			name += "/" + filepath.ToSlash(rel)
+		}
+		return addEntry(tw, p, name)
+	})
+}
+
+func addEntry(tw *tar.Writer, p, name string) error {
 	fi, err := os.Lstat(p)
 	if err != nil {
 		return err
@@ -213,10 +260,9 @@ func addData(tw *tar.Writer, root, p string) error {
 	if err != nil {
 		return err
 	}
-	rel, _ := filepath.Rel(root, p)
-	h.Name = "data/" + filepath.ToSlash(rel)
+	h.Name = name
 	if fi.IsDir() {
-		h.Name = strings.TrimSuffix(h.Name, "/.") + "/"
+		h.Name += "/"
 		return tw.WriteHeader(h)
 	}
 	if err := tw.WriteHeader(h); err != nil {

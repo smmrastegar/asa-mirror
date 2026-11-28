@@ -26,24 +26,29 @@ import (
 const magic = "ASAMIRROR1\n"
 
 type Manifest struct {
-	Format     int       `json:"format"`
-	Site       string    `json:"site"`
-	Day        string    `json:"day"`
-	Created    time.Time `json:"created"`
-	Commit     string    `json:"commit,omitempty"`
-	Image      string    `json:"image"`
-	Framework  string    `json:"framework,omitempty"`
-	Port       int       `json:"port"`
-	HealthPath string    `json:"healthPath,omitempty"`
-	HealthHost string    `json:"healthHost,omitempty"`
-	Domains    []string  `json:"domains,omitempty"`
-	Storage    []string  `json:"storage,omitempty"`
-	Tables     int       `json:"tables"`
-	ImageBytes int64     `json:"imageBytes"`
-	DumpBytes  int64     `json:"dumpBytes"`
-	DataFiles  int       `json:"dataFiles"`
-	DataBytes  int64     `json:"dataBytes"`
-	Recipient  string    `json:"recipient"`
+	Format     int         `json:"format"`
+	Site       string      `json:"site"`
+	Day        string      `json:"day"`
+	Created    time.Time   `json:"created"`
+	Commit     string      `json:"commit,omitempty"`
+	Image      string      `json:"image"`
+	Framework  string      `json:"framework,omitempty"`
+	Port       int         `json:"port"`
+	HealthPath string      `json:"healthPath,omitempty"`
+	HealthHost string      `json:"healthHost,omitempty"`
+	Domains    []string    `json:"domains,omitempty"`
+	Storage    []string    `json:"storage,omitempty"`
+	Tables     int         `json:"tables"`
+	ImageBytes int64       `json:"imageBytes"`
+	DumpBytes  int64       `json:"dumpBytes"`
+	DataFiles  int         `json:"dataFiles"`
+	DataBytes  int64       `json:"dataBytes"`
+	Recipient  string      `json:"recipient"`
+	Kind       string      `json:"kind,omitempty"`  // "" factory site, "system" containers
+	Entry      string      `json:"entry,omitempty"` // system: the container users reach
+	Containers int         `json:"containers,omitempty"`
+	Telegram   *TGConf     `json:"telegram,omitempty"`
+	Routes     []RouteSpec `json:"routes,omitempty"`
 }
 
 func writeBlock(w io.Writer, b []byte) error {
