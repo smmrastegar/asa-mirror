@@ -66,9 +66,9 @@
 
     <section class="card">
       <h2>بارگذاری بکاپ</h2>
-      <p class="muted">فایل <span class="ltr">.asamirror</span> روی فلش، پوشهٔ Downloads ویندوز یا اینجا (آپلود). نسخهٔ فعلی پروژه تا وقتی نسخهٔ تازه سالم بالا نیاید، کار می‌کند و دیتابیس فعلی آینه پیش از جایگزینی نگه داشته می‌شود.</p>
+      <p class="muted">فایل <span class="ltr">.asamirror</span> (یا همهٔ بخش‌هایش <span class="ltr">.001، .002، …</span> که از تلگرام آمده) روی فلش، پوشهٔ Downloads ویندوز یا اینجا (آپلود، همهٔ بخش‌ها با هم). نسخهٔ فعلی پروژه تا وقتی نسخهٔ تازه سالم بالا نیاید، کار می‌کند و دیتابیس فعلی آینه پیش از جایگزینی نگه داشته می‌شود.</p>
       <div id="files"></div>
-      <p><input type="file" id="upload" accept=".asamirror" aria-label="آپلود فایل بکاپ"></p>
+      <p><input type="file" id="upload" multiple aria-label="آپلود فایل بکاپ یا همهٔ بخش‌هایش"></p>
       <p id="upMsg" class="muted"></p>
       <p><input type="password" id="bpass" autocomplete="off" placeholder="رمز بکاپ" aria-label="رمز بکاپ"></p>
       <div class="actions">
@@ -171,21 +171,29 @@ let selected = "";
 async function files() {
   let list; try { list = await api("/api/files"); } catch { return; }
   if (!list.length) { $("files").innerHTML = '<p class="muted">فایلی پیدا نشد. فلش را وصل کنید یا فایل را آپلود کنید.</p>'; return; }
-  if (!list.some((f) => f.path === selected)) selected = list[0].path;
-  $("files").innerHTML = list.map((f) => `<label class="file"><input type="radio" name="bf" value="${esc(f.path)}" ${f.path === selected ? "checked" : ""}>
-    <span><b class="ltr">${esc(f.site)}</b> — بکاپ شب <span class="ltr">${esc(f.day)}</span> — ${mb(f.size)}<small class="muted ltr">${esc(f.path)}</small></span></label>`).join("");
+  if (!list.some((f) => f.path === selected && !f.problem)) selected = (list.find((f) => !f.problem) || {}).path || "";
+  $("files").innerHTML = list.map((f) => `<label class="file"><input type="radio" name="bf" value="${esc(f.path)}" ${f.path === selected ? "checked" : ""} ${f.problem ? "disabled" : ""}>
+    <span><b class="ltr">${esc(f.site || "?")}</b> — بکاپ شب <span class="ltr">${esc(f.day || "?")}</span> — ${mb(f.size)}${f.problem ? `<small class="bad">ناقص: <span class="ltr">${esc(f.problem)}</span></small>` : ""}<small class="muted ltr">${esc(f.path)}</small></span></label>`).join("");
   document.querySelectorAll('input[name=bf]').forEach((r) => (r.onchange = () => (selected = r.value)));
 }
 $("rescan").onclick = files;
 
-$("upload").onchange = () => {
-  const f = $("upload").files[0]; if (!f) return;
-  const x = new XMLHttpRequest();
-  x.open("POST", "/api/upload?name=" + encodeURIComponent(f.name)); x.setRequestHeader("X-Asam", "1");
-  x.upload.onprogress = (e) => { $("upMsg").textContent = "آپلود: " + Math.round((e.loaded / e.total) * 100).toLocaleString("fa-IR") + "٪"; };
-  x.onload = () => { if (x.status === 200) { selected = JSON.parse(x.responseText).path; $("upMsg").textContent = "آپلود شد."; files(); } else $("upMsg").textContent = "آپلود نشد: " + x.responseText; };
-  x.onerror = () => ($("upMsg").textContent = "آپلود نشد.");
-  x.send(f);
+$("upload").onchange = async () => {
+  const fs = [...$("upload").files].sort((a, b) => a.name.localeCompare(b.name)); if (!fs.length) return;
+  const one = (f, i) => new Promise((ok, no) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/upload?name=" + encodeURIComponent(f.name)); x.setRequestHeader("X-Asam", "1");
+    const tag = fs.length > 1 ? ` (${(i + 1).toLocaleString("fa-IR")} از ${fs.length.toLocaleString("fa-IR")})` : "";
+    x.upload.onprogress = (e) => { $("upMsg").textContent = "آپلود" + tag + ": " + Math.round((e.loaded / e.total) * 100).toLocaleString("fa-IR") + "٪"; };
+    x.onload = () => (x.status === 200 ? ok(JSON.parse(x.responseText).path) : no(new Error(x.responseText)));
+    x.onerror = () => no(new Error(""));
+    x.send(f);
+  });
+  try {
+    let first = "";
+    for (let i = 0; i < fs.length; i++) { const p = await one(fs[i], i); if (!first || p.endsWith(".001")) first = p; }
+    selected = first; $("upMsg").textContent = "آپلود شد."; files();
+  } catch (e) { $("upMsg").textContent = "آپلود نشد: " + e.message; }
 };
 
 $("loadBtn").onclick = async () => {

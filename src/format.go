@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -73,17 +74,69 @@ func readBlock(r *bufio.Reader, max int) ([]byte, error) {
 	return b, err
 }
 
+// backupParts: a backup sent in pieces (Telegram takes 50 MB per file) is
+// x.asamirror.001, .002, ... and is read as one stream; any other path is one file.
+func backupParts(path string) ([]string, int64, error) {
+	base, split := strings.CutSuffix(path, ".001")
+	ps := []string{path}
+	if split {
+		for i := 2; ; i++ {
+			p := fmt.Sprintf("%s.%03d", base, i)
+			if _, err := os.Stat(p); err != nil {
+				break
+			}
+			ps = append(ps, p)
+		}
+		if all, _ := filepath.Glob(base + ".[0-9][0-9][0-9]"); len(all) > len(ps) {
+			return nil, 0, fmt.Errorf("%s: part %03d is missing (%d of %d parts here)", filepath.Base(base), len(ps)+1, len(ps), len(all))
+		}
+	}
+	var size int64
+	for _, p := range ps {
+		fi, err := os.Stat(p)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !fi.Mode().IsRegular() {
+			return nil, 0, fmt.Errorf("%s: not a file", p)
+		}
+		size += fi.Size()
+	}
+	return ps, size, nil
+}
+
+type multiFile []*os.File
+
+func (m multiFile) Close() error {
+	for _, f := range m {
+		f.Close()
+	}
+	return nil
+}
+
 // openBackup reads the plain header and leaves the reader at the encrypted payload.
-func openBackup(path string) (*Manifest, []byte, *bufio.Reader, *os.File, error) {
-	f, err := os.Open(path)
+func openBackup(path string) (*Manifest, []byte, *bufio.Reader, io.Closer, error) {
+	ps, _, err := backupParts(path)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	fail := func(e error) (*Manifest, []byte, *bufio.Reader, *os.File, error) {
+	var files multiFile
+	var rs []io.Reader
+	for _, p := range ps {
+		f, err := os.Open(p)
+		if err != nil {
+			files.Close()
+			return nil, nil, nil, nil, err
+		}
+		files = append(files, f)
+		rs = append(rs, f)
+	}
+	f := files
+	fail := func(e error) (*Manifest, []byte, *bufio.Reader, io.Closer, error) {
 		f.Close()
 		return nil, nil, nil, nil, fmt.Errorf("%s: not an asa-mirror backup (%v)", path, e)
 	}
-	r := bufio.NewReaderSize(f, 1<<20)
+	r := bufio.NewReaderSize(io.MultiReader(rs...), 1<<20)
 	head := make([]byte, len(magic))
 	if _, err := io.ReadFull(r, head); err != nil || string(head) != magic {
 		return fail(errors.New("wrong magic"))

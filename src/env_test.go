@@ -3,7 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"filippo.io/age"
@@ -98,5 +102,54 @@ func TestDescribeTelegramReply(t *testing.T) {
 	}
 	if e := botEntities("/start login"); len(e) != 1 || e[0].(map[string]any)["length"] != 6 {
 		t.Fatalf("entities %v", e)
+	}
+}
+
+// a backup split into .001/.002/.003 reads as one file; a missing middle part is named
+func TestSplitBackup(t *testing.T) {
+	id, _ := age.GenerateX25519Identity()
+	keyAge, _ := sealIdentity(id, "correct horse battery")
+	var buf bytes.Buffer
+	buf.WriteString(magic)
+	writeBlock(&buf, []byte(`{"format":1,"site":"x","day":"2026-11-28"}`))
+	writeBlock(&buf, keyAge)
+	w, _ := age.Encrypt(&buf, id.Recipient())
+	w.Write(bytes.Repeat([]byte("payload "), 50000))
+	w.Close()
+	all := buf.Bytes()
+	dir := t.TempDir()
+	base := filepath.Join(dir, "x-2026-11-28.asamirror")
+	n := len(all) / 3
+	for i, part := range [][]byte{all[:n], all[n : 2*n], all[2*n:]} {
+		os.WriteFile(fmt.Sprintf("%s.%03d", base, i+1), part, 0o600)
+	}
+	m, _, r, c, err := openBackup(base + ".001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Site != "x" {
+		t.Fatalf("site %q", m.Site)
+	}
+	dr, err := age.Decrypt(r, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, err := io.ReadAll(dr); err != nil || len(p) != 400000 {
+		t.Fatalf("payload %d %v", len(p), err)
+	}
+	c.Close()
+	// last part missing: age notices the stream was cut
+	os.Rename(base+".003", base+".x")
+	_, _, r, c, _ = openBackup(base + ".001")
+	dr, _ = age.Decrypt(r, id)
+	if _, err := io.ReadAll(dr); err == nil {
+		t.Fatal("truncated set read without error")
+	}
+	c.Close()
+	// middle part missing: named before anything is read
+	os.Rename(base+".x", base+".003")
+	os.Rename(base+".002", base+".y")
+	if _, _, _, _, err := openBackup(base + ".001"); err == nil || !strings.Contains(err.Error(), "part 002 is missing") {
+		t.Fatalf("missing part: %v", err)
 	}
 }

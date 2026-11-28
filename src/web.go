@@ -29,6 +29,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -379,38 +380,55 @@ type backupFile struct {
 	Day      string    `json:"day"`
 	Commit   string    `json:"commit"`
 	Modified time.Time `json:"modified"`
+	Problem  string    `json:"problem,omitempty"`
 }
 
 // where a USB stick, a Windows download folder (WSL) or an upload ends up
 var scanGlobs = []string{
-	"/media/*/*.asamirror", "/media/*/*/*.asamirror", "/media/*/*/*/*.asamirror",
-	"/run/media/*/*/*.asamirror", "/run/media/*/*/*/*.asamirror",
-	"/mnt/*/*.asamirror", "/mnt/*/*/*.asamirror",
-	"/mnt/*/Users/*/Downloads/*.asamirror", "/mnt/*/Users/*/Desktop/*.asamirror", "/mnt/*/Users/*/Documents/*.asamirror",
-	"/root/*.asamirror", "/home/*/*.asamirror", "/home/*/Downloads/*.asamirror",
+	"/media/*/*", "/media/*/*/*", "/media/*/*/*/*",
+	"/run/media/*/*/*", "/run/media/*/*/*/*",
+	"/mnt/*/*", "/mnt/*/*/*",
+	"/mnt/*/Users/*/Downloads/*", "/mnt/*/Users/*/Downloads/Telegram Desktop/*",
+	"/mnt/*/Users/*/Desktop/*", "/mnt/*/Users/*/Documents/*",
+	"/root/*", "/root/Downloads/*", "/home/*/*", "/home/*/Downloads/*", "/home/*/Downloads/Telegram Desktop/*",
 }
+
+// a whole backup, or the first part of one sent in pieces
+var backupSuffixes = []string{".asamirror", ".asamirror.001"}
+
+var partName = regexp.MustCompile(`^[^./][^/]*\.asamirror(\.\d{3})?$`)
 
 func findBackups() []backupFile {
 	seen := map[string]bool{}
 	res := []backupFile{} // [] not null: the page reads .length
-	globs := append(append([]string{}, scanGlobs...), filepath.Join(stateDir, "inbox", "*.asamirror"))
+	globs := append(append([]string{}, scanGlobs...), filepath.Join(stateDir, "inbox", "*"))
 	for _, g := range globs {
-		ms, _ := filepath.Glob(g)
-		for _, p := range ms {
-			if seen[p] {
-				continue
+		for _, suf := range backupSuffixes {
+			ms, _ := filepath.Glob(g + suf)
+			for _, p := range ms {
+				if seen[p] {
+					continue
+				}
+				seen[p] = true
+				fi, err := os.Stat(p)
+				if err != nil || !fi.Mode().IsRegular() {
+					continue
+				}
+				_, size, perr := backupParts(p)
+				m, _, _, f, err := openBackup(p)
+				if err != nil && perr == nil {
+					continue
+				}
+				b := backupFile{Path: p, Size: size, Modified: fi.ModTime()}
+				if f != nil {
+					f.Close()
+					b.Site, b.Day, b.Commit = m.Site, m.Day, m.Commit
+				}
+				if perr != nil {
+					b.Problem = perr.Error()
+				}
+				res = append(res, b)
 			}
-			seen[p] = true
-			fi, err := os.Stat(p)
-			if err != nil || !fi.Mode().IsRegular() {
-				continue
-			}
-			m, _, _, f, err := openBackup(p)
-			if err != nil {
-				continue
-			}
-			f.Close()
-			res = append(res, backupFile{p, fi.Size(), m.Site, m.Day, m.Commit, fi.ModTime()})
 		}
 	}
 	sort.Slice(res, func(i, j int) bool { return res[i].Day > res[j].Day })
@@ -519,8 +537,8 @@ func uiHandler(ca *certs) http.Handler {
 	mux.HandleFunc("GET /api/files", auth(func(w http.ResponseWriter, r *http.Request) { writeJSON(w, findBackups()) }))
 	mux.HandleFunc("POST /api/upload", auth(func(w http.ResponseWriter, r *http.Request) {
 		name := filepath.Base(r.URL.Query().Get("name"))
-		if !strings.HasSuffix(name, ".asamirror") || strings.HasPrefix(name, ".") {
-			http.Error(w, "only .asamirror files", http.StatusBadRequest)
+		if !partName.MatchString(name) {
+			http.Error(w, "only .asamirror files (or their parts .001, .002, ...)", http.StatusBadRequest)
 			return
 		}
 		dir := filepath.Join(stateDir, "inbox")
@@ -548,6 +566,10 @@ func uiHandler(ca *certs) http.Handler {
 		json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&in)
 		known := false
 		for _, b := range findBackups() {
+			if b.Path == in.Path && b.Problem != "" {
+				http.Error(w, b.Problem, http.StatusBadRequest)
+				return
+			}
 			known = known || b.Path == in.Path
 		}
 		if !known {

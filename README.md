@@ -30,6 +30,9 @@ Windows (WSL2) bundle: coming next.
 
 1. Open `https://<mirror>:8090/` and log in with the page password set at install.
 2. Pick the `.asamirror` file (USB stick, or upload it) and type **the backup's password**.
+   A backup that came over Telegram is split into `.asamirror.001`, `.002`, ... (50 MB per file
+   there): keep all parts in one folder (or upload them together) and pick `.001`; a missing
+   part is named before anything is loaded.
 3. The mirror decrypts, loads the program, restores the database (checked table by table)
    and starts it. Users reach it by its own domain once DNS / `hosts` points the domain to
    the mirror and the mirror's certificate (`/ca.crt`) is installed.
