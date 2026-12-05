@@ -142,7 +142,7 @@ func packSystem(name, K string, r *Recipe, base Manifest, items *[]item) (*Manif
 			return nil, nil, fmt.Errorf("inspect %s: %v", c, err)
 		}
 		in := ins[0]
-		ref := strings.ToLower(fmt.Sprintf("asamirror/%s-%s:%s", name, c, m.Day))
+		ref := imageRef(name+"-"+c, in.Image)
 		if _, err := run("docker", "tag", in.Image, ref); err != nil {
 			cleanup()
 			return nil, nil, err
@@ -201,16 +201,10 @@ func packSystem(name, K string, r *Recipe, base Manifest, items *[]item) (*Manif
 		cleanup()
 		return nil, nil, err
 	}
-	tmpImage := filepath.Join(snap, "image.tar")
-	if _, err := run("docker", append([]string{"save", "-o", tmpImage}, refs...)...); err != nil {
-		cleanup()
-		return nil, nil, err
-	}
-	is, _ := os.Stat(tmpImage)
-	m.ImageBytes = is.Size()
 	m.Containers = len(specs)
 	m.Image = refs[0]
-	*items = append([]item{{"image.tar", tmpImage, false}, {"config/containers.json", specFile, false}}, *items...)
+	m.Images = refs
+	*items = append([]item{{"config/containers.json", specFile, false}}, *items...)
 	return &m, cleanup, nil
 }
 

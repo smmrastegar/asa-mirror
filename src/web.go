@@ -422,7 +422,13 @@ func findBackups() []backupFile {
 				b := backupFile{Path: p, Size: size, Modified: fi.ModTime()}
 				if f != nil {
 					f.Close()
+					if m.Part == "app" {
+						continue // loaded through its nightly file
+					}
 					b.Site, b.Day, b.Commit = m.Site, m.Day, m.Commit
+					if m.App != "" && findApp(p, m.App) == "" && !haveImages(m.Images) {
+						perr = fmt.Errorf("its program file %s is not here (upload it too)", m.App)
+					}
 				}
 				if perr != nil {
 					b.Problem = perr.Error()

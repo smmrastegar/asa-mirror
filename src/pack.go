@@ -9,6 +9,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -61,26 +62,21 @@ func cmdPack(args []string) error {
 	if err != nil {
 		return fmt.Errorf("mirror.json: %w", err)
 	}
-	base := Manifest{Format: 1, Site: *site, Created: time.Now().UTC(), Recipient: rec.String(), Telegram: recipe.Telegram}
+	base := Manifest{Format: 2, Site: *site, Created: time.Now().UTC(), Recipient: rec.String(), Telegram: recipe.Telegram}
 
 	var items []item
 	var m *Manifest
+	var cleanup func()
 	if recipe.Kind == "system" {
 		base.Day = time.Now().Format("2006-01-02")
-		mm, cleanup, err := packSystem(*site, K, recipe, base, &items)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		m = mm
+		m, cleanup, err = packSystem(*site, K, recipe, base, &items)
 	} else {
-		mm, cleanup, err := packSite(*site, filepath.Join(*sites, *site), K, *backups, base, &items)
-		if err != nil {
-			return err
-		}
-		defer cleanup()
-		m = mm
+		m, cleanup, err = packSite(*site, filepath.Join(*sites, *site), K, *backups, base, &items)
 	}
+	if err != nil {
+		return err
+	}
+	defer cleanup()
 	for _, it := range items {
 		if it.Tree {
 			n, b := countTree(it.Src)
@@ -88,7 +84,86 @@ func cmdPack(args []string) error {
 			m.DataBytes += b
 		}
 	}
-	return writeArchive(K, m, keyAge, rec, items, *keep)
+	if err := ensureApp(K, m, keyAge, rec); err != nil {
+		return err
+	}
+	out := filepath.Join(K, fmt.Sprintf("%s-%s.asamirror", m.Site, m.Day))
+	if err := writeArchive(out, m, keyAge, rec, items); err != nil {
+		return err
+	}
+	pruneMirror(K, m.Site, *keep)
+	return nil
+}
+
+// imageRef names a project's image by its content id: the same program keeps the
+// same name every night, so its program file is written (and sent) once. The
+// mirror's Docker may use the containerd store, where ids differ, but a name survives.
+func imageRef(repo, imageID string) string {
+	id := strings.TrimPrefix(imageID, "sha256:")
+	if len(id) > 12 {
+		id = id[:12]
+	}
+	return strings.ToLower("asamirror/" + repo + ":" + id)
+}
+
+// ensureApp writes <site>-app-<key>.asamirror for the images in m.Images unless it is
+// already there for the current key (a new password means a new key: write it again).
+func ensureApp(K string, m *Manifest, keyAge []byte, rec age.Recipient) error {
+	refs := append([]string{}, m.Images...)
+	sort.Strings(refs)
+	sum := sha256.Sum256([]byte(strings.Join(refs, " ")))
+	m.App = fmt.Sprintf("%s-app-%x.asamirror", m.Site, sum[:6])
+	p := filepath.Join(K, m.App)
+	if am, _, _, f, err := openBackup(p); err == nil {
+		f.Close()
+		if am.Recipient == m.Recipient && am.Part == "app" {
+			m.ImageBytes = am.ImageBytes
+			return nil
+		}
+	}
+	tmp := filepath.Join(K, ".image.tar")
+	defer os.Remove(tmp)
+	if _, err := run("docker", append([]string{"save", "-o", tmp}, refs...)...); err != nil {
+		return err
+	}
+	is, _ := os.Stat(tmp)
+	m.ImageBytes = is.Size()
+	am := Manifest{Format: 2, Part: "app", Site: m.Site, Day: m.Day, Created: m.Created, Commit: m.Commit, Kind: m.Kind,
+		Image: m.Image, Images: m.Images, ImageBytes: m.ImageBytes, Recipient: m.Recipient}
+	return writeArchive(p, &am, keyAge, rec, []item{{"image.tar", tmp, false}})
+}
+
+// pruneMirror keeps the newest nightly files and the program files they need.
+func pruneMirror(K, site string, keep int) {
+	ents, _ := os.ReadDir(K)
+	var days, apps []string
+	for _, e := range ents {
+		switch n := e.Name(); {
+		case isDayFile(site, n):
+			days = append(days, n)
+		case isAppFile(site, n):
+			apps = append(apps, n)
+		}
+	}
+	sort.Strings(days) // names end in YYYY-MM-DD
+	for len(days) > keep {
+		os.Remove(filepath.Join(K, days[0]))
+		days = days[1:]
+	}
+	used := map[string]bool{}
+	for _, d := range days {
+		if dm, _, _, f, err := openBackup(filepath.Join(K, d)); err == nil {
+			f.Close()
+			used[dm.App] = true
+		} else {
+			return // unreadable nightly file: keep every program file
+		}
+	}
+	for _, a := range apps {
+		if !used[a] {
+			os.Remove(filepath.Join(K, a))
+		}
+	}
 }
 
 func packSite(site, D, K, backups string, base Manifest, items *[]item) (*Manifest, func(), error) {
@@ -133,24 +208,17 @@ func packSite(site, D, K, backups string, base Manifest, items *[]item) (*Manife
 		return nil, noop, fmt.Errorf("site-%s has no container: %w", site, err)
 	}
 	m.Framework, _ = run("docker", "inspect", "-f", `{{index .Config.Labels "sites.framework"}}`, imageID)
-	m.Image = "asamirror/" + site + ":" + m.Day
+	m.Image = imageRef(site, imageID)
+	m.Images = []string{m.Image}
 	if _, err := run("docker", "tag", imageID, m.Image); err != nil {
 		return nil, noop, err
 	}
-	tmpImage := filepath.Join(K, ".image.tar")
-	cleanup := func() { run("docker", "rmi", m.Image); os.Remove(tmpImage) } // rmi drops only this extra name
-	if _, err := run("docker", "save", "-o", tmpImage, m.Image); err != nil {
-		cleanup()
-		return nil, noop, err
-	}
-	is, _ := os.Stat(tmpImage)
-	m.ImageBytes = is.Size()
+	cleanup := func() { run("docker", "rmi", m.Image) } // rmi drops only this extra name
 	if m.Tables, err = dumpTables(dump); err != nil {
 		cleanup()
 		return nil, noop, err
 	}
-	// image first: the mirror streams it straight into docker load
-	*items = append(*items, item{"image.tar", tmpImage, false}, item{"db.dump", dump, false},
+	*items = append(*items, item{"db.dump", dump, false},
 		item{"config/site.conf", filepath.Join(D, "site.conf"), false}, item{"config/app.env", filepath.Join(D, "app.env"), false})
 	if _, err := os.Stat(filepath.Join(D, "site-meta.json")); err == nil {
 		*items = append(*items, item{"config/site-meta.json", filepath.Join(D, "site-meta.json"), false})
@@ -176,9 +244,8 @@ func countTree(root string) (n int, b int64) {
 	return
 }
 
-func writeArchive(K string, m *Manifest, keyAge []byte, rec age.Recipient, items []item, keep int) error {
+func writeArchive(out string, m *Manifest, keyAge []byte, rec age.Recipient, items []item) error {
 	mj, _ := json.MarshalIndent(m, "", "  ")
-	out := filepath.Join(K, fmt.Sprintf("%s-%s.asamirror", m.Site, m.Day))
 	f, err := os.OpenFile(out+".tmp", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -223,11 +290,6 @@ func writeArchive(K string, m *Manifest, keyAge []byte, rec age.Recipient, items
 		return err
 	}
 	fi, _ := os.Stat(out)
-	old, _ := filepath.Glob(filepath.Join(K, m.Site+"-*.asamirror"))
-	sort.Strings(old) // names end in YYYY-MM-DD
-	for i := 0; i < len(old)-keep; i++ {
-		os.Remove(old[i])
-	}
 	fmt.Printf("%s: %s (%d MB; images %d MB, dump %d MB, %d tables, %d files)\n", m.Site, filepath.Base(out),
 		fi.Size()>>20, m.ImageBytes>>20, m.DumpBytes>>20, m.Tables, m.DataFiles)
 	return nil

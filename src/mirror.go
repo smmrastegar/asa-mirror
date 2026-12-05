@@ -157,12 +157,28 @@ func loadBackup(file, pass string, logf logFn) error {
 	if err != nil {
 		return err
 	}
-	need := uint64(m.ImageBytes)*2 + uint64(m.DumpBytes)*4 + uint64(m.DataBytes) + 1<<30
+	if err := ensureInfra(logf); err != nil {
+		return err
+	}
+	app := ""
+	if m.App != "" && !haveImages(m.Images) {
+		if app = findApp(file, m.App); app == "" {
+			return fmt.Errorf("this backup needs its program file %s (sent with the first backup after each deploy): put it, all its parts, next to %s", m.App, filepath.Base(file))
+		}
+	}
+	need := uint64(m.DumpBytes)*4 + uint64(m.DataBytes) + 1<<30
+	if m.App == "" || app != "" {
+		need += uint64(m.ImageBytes) * 2
+	}
 	if free := freeBytes(stateDir); free > 0 && free < need {
 		return fmt.Errorf("not enough disk: %d MB free, about %d MB needed", free>>20, need>>20)
 	}
-	if err := ensureInfra(logf); err != nil {
-		return err
+	if app != "" {
+		if err := loadApp(app, m, pass, logf); err != nil {
+			return err
+		}
+	} else if m.App != "" {
+		logf("the program (%s) is already on this mirror: only the data is loaded", m.App)
 	}
 
 	sd := siteDir(m.Site)
@@ -319,6 +335,56 @@ func rollback(site string, logf logFn) error {
 	}
 	logf("putting back the previous copy (backup of %s)", pm.Day)
 	return startSite(pm, logf)
+}
+
+func haveImages(imgs []string) bool {
+	for _, img := range imgs {
+		if _, err := dk("image", "inspect", img); err != nil {
+			return false
+		}
+	}
+	return len(imgs) > 0
+}
+
+// findApp looks for a program file (one file or its .001 parts) next to the nightly
+// file and in the upload folder.
+func findApp(file, name string) string {
+	for _, dir := range []string{filepath.Dir(file), filepath.Join(stateDir, "inbox")} {
+		for _, p := range []string{filepath.Join(dir, name), filepath.Join(dir, name+".001")} {
+			if _, _, err := backupParts(p); err == nil {
+				return p
+			}
+		}
+	}
+	return ""
+}
+
+// loadApp loads the images of a program file into the mirror's Docker.
+func loadApp(p string, m *Manifest, pass string, logf logFn) error {
+	am, keyAge, payload, f, err := openBackup(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if am.Part != "app" || am.Site != m.Site {
+		return fmt.Errorf("%s is not the program file of %s", filepath.Base(p), m.Site)
+	}
+	id, err := unlockIdentity(keyAge, pass)
+	if err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(stateDir, ".app-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	if err := unpack(payload, id, tmp, logf); err != nil {
+		return err
+	}
+	if !haveImages(m.Images) {
+		return fmt.Errorf("%s did not hold the images this backup needs", filepath.Base(p))
+	}
+	return nil
 }
 
 // unpack streams the payload: image.tar straight into docker load, the rest into dir.

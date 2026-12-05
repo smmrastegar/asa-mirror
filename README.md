@@ -33,6 +33,11 @@ Windows (WSL2) bundle: coming next.
    A backup that came over Telegram is split into `.asamirror.001`, `.002`, ... (50 MB per file
    there): keep all parts in one folder (or upload them together) and pick `.001`; a missing
    part is named before anything is loaded.
+   Since 0.4.0 a project comes as two files: its **program** (`<project>-app-<key>.asamirror`, the
+   Docker images, ~99% of the size, made once per deploy) and the **nightly** file
+   (`<project>-<day>.asamirror`: database, settings, uploaded files; usually a few MB). Pick the
+   nightly file; the mirror takes the program from the same folder, or skips it when this mirror
+   already runs that program (a new night then loads in seconds). Both open with the same password.
 3. The mirror decrypts, loads the program, restores the database (checked table by table)
    and starts it. Users reach it by its own domain once DNS / `hosts` points the domain to
    the mirror and the mirror's certificate (`/ca.crt`) is installed.

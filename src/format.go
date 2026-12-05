@@ -7,6 +7,11 @@ package main
 //	<len>\n<key.age>            the project's age identity, encrypted with the owner's password (scrypt)
 //	<age stream to EOF>         zstd(tar(image.tar, db.dump, config/*, data/*)), encrypted to the project key
 //
+// Format 2 splits the program from the data: images are ~99% of the bytes and change only
+// on a deploy. <site>-app-<key>.asamirror (Part "app") holds image.tar and is written once
+// per set of images; the nightly <site>-<day>.asamirror names it in App and holds the rest.
+// Both are encrypted to the same project key, so one password opens both.
+//
 // No outer tar: every part can be written and read as one stream, without temp files.
 // age authenticates every 64 KiB chunk and the end of the stream, so a corrupted or
 // truncated file fails while it is read.
@@ -19,6 +24,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -50,6 +56,9 @@ type Manifest struct {
 	Containers int         `json:"containers,omitempty"`
 	Telegram   *TGConf     `json:"telegram,omitempty"`
 	Routes     []RouteSpec `json:"routes,omitempty"`
+	Images     []string    `json:"images,omitempty"` // format 2: the image names the project runs
+	App        string      `json:"app,omitempty"`    // format 2 nightly: its program file
+	Part       string      `json:"part,omitempty"`   // "app": this is a program file
 }
 
 func writeBlock(w io.Writer, b []byte) error {
@@ -149,7 +158,7 @@ func openBackup(path string) (*Manifest, []byte, *bufio.Reader, io.Closer, error
 	if err := json.Unmarshal(mb, &m); err != nil {
 		return fail(err)
 	}
-	if m.Format != 1 || !validSite(m.Site) {
+	if m.Format < 1 || m.Format > 2 || !validSite(m.Site) {
 		return fail(fmt.Errorf("format %d / site %q not supported", m.Format, m.Site))
 	}
 	key, err := readBlock(r, 1<<16)
@@ -158,6 +167,16 @@ func openBackup(path string) (*Manifest, []byte, *bufio.Reader, io.Closer, error
 	}
 	return &m, key, r, f, nil
 }
+
+// dayFile and appFile tell a project's nightly files from its program files
+// (a project named "x-app" must not look like a program file of "x").
+var (
+	dayRe = regexp.MustCompile(`^(.+)-\d{4}-\d{2}-\d{2}\.asamirror$`)
+	appRe = regexp.MustCompile(`^(.+)-app-[0-9a-f]{12}\.asamirror$`)
+)
+
+func isDayFile(site, name string) bool { m := dayRe.FindStringSubmatch(name); return m != nil && m[1] == site }
+func isAppFile(site, name string) bool { m := appRe.FindStringSubmatch(name); return m != nil && m[1] == site }
 
 func validSite(s string) bool {
 	if s == "" || len(s) > 63 || s[0] == '-' {

@@ -153,3 +153,38 @@ func TestSplitBackup(t *testing.T) {
 		t.Fatalf("missing part: %v", err)
 	}
 }
+
+func TestAppFilesAndPrune(t *testing.T) {
+	if !isDayFile("x", "x-2026-12-05.asamirror") || isDayFile("x", "x-app-2026-12-05.asamirror") ||
+		!isAppFile("x", "x-app-0123456789ab.asamirror") || isAppFile("x", "x-app-app-0123456789ab.asamirror") {
+		t.Fatal("file names")
+	}
+	id, _ := age.GenerateX25519Identity()
+	keyAge, _ := sealIdentity(id, "correct horse battery")
+	K := t.TempDir()
+	src := filepath.Join(K, "src")
+	os.WriteFile(src, []byte("data"), 0o600)
+	app := func(k string) string { return "x-app-" + strings.Repeat(k, 12) + ".asamirror" }
+	for _, a := range []string{"a", "b", "c"} {
+		writeArchive(filepath.Join(K, app(a)), &Manifest{Format: 2, Part: "app", Site: "x"}, keyAge, id.Recipient(), []item{{"image.tar", src, false}})
+	}
+	for i, a := range []string{"b", "b", "c"} {
+		day := fmt.Sprintf("2026-12-0%d", i+1)
+		writeArchive(filepath.Join(K, "x-"+day+".asamirror"), &Manifest{Format: 2, Site: "x", Day: day, App: app(a)}, keyAge, id.Recipient(), []item{{"db.dump", src, false}})
+	}
+	pruneMirror(K, "x", 2)
+	for name, want := range map[string]bool{"x-2026-12-01.asamirror": false, "x-2026-12-02.asamirror": true, "x-2026-12-03.asamirror": true,
+		app("a"): false, app("b"): true, app("c"): true} {
+		if _, err := os.Stat(filepath.Join(K, name)); (err == nil) != want {
+			t.Errorf("%s kept=%v, want %v", name, err == nil, want)
+		}
+	}
+	if p := findApp(filepath.Join(K, "x-2026-12-03.asamirror"), app("c")); p != filepath.Join(K, app("c")) {
+		t.Fatalf("findApp %q", p)
+	}
+	if m, _, _, f, err := openBackup(filepath.Join(K, app("c"))); err != nil || m.Part != "app" {
+		t.Fatalf("app manifest %v %v", m, err)
+	} else {
+		f.Close()
+	}
+}
